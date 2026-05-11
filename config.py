@@ -96,34 +96,15 @@ _initialized: bool = False
 # ---------------------------------------------------------------------------
 
 def setup() -> list[str]:
-    """Read secrets, instantiate API clients, and load the system prompt.
-
-    Must be called exactly once from ``main.py`` before the voice loop
-    starts. Returns a list of missing required keys if any, otherwise empty list.
-    """
-    global GROQ_API_KEY, NEWS_API_KEY, client, stt_client, _system_prompt, _initialized
-
-    if _initialized:
-        return []
-
+    global client, stt_client, _system_prompt, _initialized, GROQ_API_KEY
     cfg = SecureConfig()
-    missing = cfg.get_missing_required_keys()
-
-    if not missing:
-        # 1. Read secrets.
-        GROQ_API_KEY = cfg.get_secret("groq_api_key") or ""
-        NEWS_API_KEY = cfg.get_secret("news_api_key") or ""
-
-        # 2. Instantiate Groq clients *after* keys are verified.
+    missing = cfg.get_missing_keys()
+    if not missing and not _initialized:
+        GROQ_API_KEY = cfg.get_secret("groq_api_key")
         client = Groq(api_key=GROQ_API_KEY)
-        stt_client = Groq(api_key=GROQ_API_KEY, timeout=STT_REQUEST_TIMEOUT_SECONDS)
-
-        # 3. Load the base system prompt from disk.
+        stt_client = Groq(api_key=GROQ_API_KEY, timeout=5.0)
         _system_prompt = _load_system_prompt()
-
         _initialized = True
-        log.info("Config initialised (prompt: %d chars).", len(_system_prompt))
-
     return missing
 
 

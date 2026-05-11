@@ -33,23 +33,12 @@ log = logging.getLogger("mio")
 
 # --- MAIN LOOP ---
 def main() -> None:
-    # 1. Check for keys
-    missing_keys = config.setup()
-
-    if missing_keys:
-        # Use audio_engine directly to warn the user
-        error_msg = f"Configuration required. Please check your terminal to set up: {', '.join(missing_keys)}"
-        print(f"CRITICAL: {error_msg}")
-        speak("I need your help with some setup in the terminal before I can start.")
-
-        # Now it is safe to block because the user knows why
-        from secure_config import SecureConfig
+    missing = config.setup()
+    if missing:
+        # Warn user via audio before dropping into blocking terminal input
+        speak(f"Setup required. Please enter your keys in the terminal.")
         SecureConfig().setup_wizard()
-
-        # Re-run setup after wizard
-        if config.setup():
-            print("Setup failed again. Exiting.")
-            return
+        if config.setup(): return # Exit if still missing
 
     # Initialise thread-safe chat infrastructure.
     session = ChatSession(maxlen=MAX_HISTORY)

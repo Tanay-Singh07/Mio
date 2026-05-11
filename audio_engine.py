@@ -72,53 +72,37 @@ pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=2048)
 
 
 async def _speak_async(text: str, target_voice: str) -> None:
-    """Generate and play audio using Edge-TTS with deterministic lock release."""
+    """Generate and play audio with non-blocking sleep and deterministic cleanup."""
     temp_file = f"temp_voice_{int(time.time() * 1000)}.mp3"
     try:
-        # 1. Generate the audio file
         communicate = edge_tts.Communicate(text, target_voice, rate="+5%", pitch="+2Hz")
         await communicate.save(temp_file)
-
-        # 2. Play the audio
         pygame.mixer.music.load(temp_file)
         pygame.mixer.music.play()
-
         while pygame.mixer.music.get_busy():
-            await asyncio.sleep(0.1)  # Use non-blocking sleep in async func
-
-        # 3. CRITICAL: Force the mixer to release the temp_file handle
+            await asyncio.sleep(0.1)  # Non-blocking async sleep
         pygame.mixer.music.unload()
-
     except Exception as e:
         log.error("Audio playback error: %s", e)
     finally:
-        # 4. Immediate attempt at cleanup
-        if os.path.exists(temp_file):
-            for i in range(10):  # Increased retry range for Windows sensitivity
-                try:
+        for i in range(10): # Robust cleanup for Windows file locks
+            try:
+                if os.path.exists(temp_file):
                     os.remove(temp_file)
-                    break
-                except PermissionError:
-                    # If still locked, wait briefly.
-                    # On the last attempt, log a warning instead of crashing.
-                    if i == 9:
-                        log.warning("Final attempt failed to delete locked file: %s", temp_file)
-                    time.sleep(0.1)
+                break
+            except PermissionError:
+                time.sleep(0.1)
 
 
 def speak(text: str) -> None:
-    """Speak text aloud via Edge-TTS (sync wrapper)."""
-
-    # 1. Detect explicit Japanese language tags from the LLM
+    """Deterministic tag-based language routing."""
     if "[JA]" in text or "[/JA]" in text:
         target_voice = "ja-JP-NanamiNeural"
-        # 2. Strip the functional tags so they aren't spoken aloud
         clean_text = text.replace("[JA]", "").replace("[/JA]", "").strip()
     else:
         target_voice = VOICE
         clean_text = text
 
-    # Print the cleaned text to the console
     print(f"Mio: {clean_text}")
 
     # Send the cleaned text to the TTS loop
