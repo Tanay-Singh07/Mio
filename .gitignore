@@ -2,17 +2,25 @@
 venv/
 .venv/
 env/
+.Python
 
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
+*.egg
+*.whl
 dist/
 build/
+pip-log.txt
+pip-selfcheck.json
+pyvenv.cfg
 
 # Environment / secrets
 .env
 .env.*
+!.env.example
 
 # Temp voice files
 temp_voice_*.mp3
