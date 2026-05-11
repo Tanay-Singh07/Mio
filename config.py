@@ -95,34 +95,36 @@ _initialized: bool = False
 # Initialisation
 # ---------------------------------------------------------------------------
 
-def setup() -> None:
+def setup() -> list[str]:
     """Read secrets, instantiate API clients, and load the system prompt.
 
     Must be called exactly once from ``main.py`` before the voice loop
-    starts.  Raises ``RuntimeError`` on duplicate calls.
+    starts. Returns a list of missing required keys if any, otherwise empty list.
     """
     global GROQ_API_KEY, NEWS_API_KEY, client, stt_client, _system_prompt, _initialized
 
     if _initialized:
-        raise RuntimeError("config.setup() has already been called")
+        return []
 
-    # 1. Ensure required API keys are present (may trigger setup wizard).
     cfg = SecureConfig()
-    cfg.ensure_keys()
+    missing = cfg.get_missing_required_keys()
 
-    # 2. Read secrets.
-    GROQ_API_KEY = cfg.get_secret("groq_api_key") or ""
-    NEWS_API_KEY = cfg.get_secret("news_api_key") or ""
+    if not missing:
+        # 1. Read secrets.
+        GROQ_API_KEY = cfg.get_secret("groq_api_key") or ""
+        NEWS_API_KEY = cfg.get_secret("news_api_key") or ""
 
-    # 3. Instantiate Groq clients *after* keys are verified.
-    client = Groq(api_key=GROQ_API_KEY)
-    stt_client = Groq(api_key=GROQ_API_KEY, timeout=STT_REQUEST_TIMEOUT_SECONDS)
+        # 2. Instantiate Groq clients *after* keys are verified.
+        client = Groq(api_key=GROQ_API_KEY)
+        stt_client = Groq(api_key=GROQ_API_KEY, timeout=STT_REQUEST_TIMEOUT_SECONDS)
 
-    # 4. Load the base system prompt from disk.
-    _system_prompt = _load_system_prompt()
+        # 3. Load the base system prompt from disk.
+        _system_prompt = _load_system_prompt()
 
-    _initialized = True
-    log.info("Config initialised (prompt: %d chars).", len(_system_prompt))
+        _initialized = True
+        log.info("Config initialised (prompt: %d chars).", len(_system_prompt))
+
+    return missing
 
 
 def get_system_prompt() -> str:

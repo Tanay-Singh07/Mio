@@ -72,13 +72,17 @@ class SecureConfig:
 
         print("\nSetup complete!")
 
-    def ensure_keys(self) -> None:
-        """Auto-trigger the setup wizard if any required key is missing."""
-        missing = [
+    def get_missing_required_keys(self) -> list[str]:
+        """Return a list of display names for missing required keys."""
+        return [
             display
             for key, display, required in KEY_DEFINITIONS
             if required and self.get_secret(key) is None
         ]
+
+    def ensure_keys(self) -> None:
+        """Auto-trigger the setup wizard if any required key is missing."""
+        missing = self.get_missing_required_keys()
         if missing:
             print(f"\nMissing required keys: {', '.join(missing)}")
             self.setup_wizard()

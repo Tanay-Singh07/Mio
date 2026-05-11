@@ -72,30 +72,38 @@ pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=2048)
 
 
 async def _speak_async(text: str, target_voice: str) -> None:
-    """Generate and play audio using Edge-TTS."""
+    """Generate and play audio using Edge-TTS with deterministic lock release."""
     temp_file = f"temp_voice_{int(time.time() * 1000)}.mp3"
     try:
+        # 1. Generate the audio file
         communicate = edge_tts.Communicate(text, target_voice, rate="+5%", pitch="+2Hz")
         await communicate.save(temp_file)
 
+        # 2. Play the audio
         pygame.mixer.music.load(temp_file)
         pygame.mixer.music.play()
+
         while pygame.mixer.music.get_busy():
-            time.sleep(0.1)
+            await asyncio.sleep(0.1)  # Use non-blocking sleep in async func
+
+        # 3. CRITICAL: Force the mixer to release the temp_file handle
         pygame.mixer.music.unload()
-    except pygame.error as e:
+
+    except Exception as e:
         log.error("Audio playback error: %s", e)
-    except edge_tts.exceptions.NoAudioReceived:
-        log.error("Edge-TTS returned no audio for: %s", text[:60])
     finally:
-        # Retry deletion - Windows can hold file locks briefly.
-        for _ in range(5):
-            try:
-                if os.path.exists(temp_file):
+        # 4. Immediate attempt at cleanup
+        if os.path.exists(temp_file):
+            for i in range(10):  # Increased retry range for Windows sensitivity
+                try:
                     os.remove(temp_file)
-                break
-            except PermissionError:
-                time.sleep(0.2)
+                    break
+                except PermissionError:
+                    # If still locked, wait briefly.
+                    # On the last attempt, log a warning instead of crashing.
+                    if i == 9:
+                        log.warning("Final attempt failed to delete locked file: %s", temp_file)
+                    time.sleep(0.1)
 
 
 def speak(text: str) -> None:

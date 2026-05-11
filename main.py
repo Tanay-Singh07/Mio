@@ -33,8 +33,23 @@ log = logging.getLogger("mio")
 
 # --- MAIN LOOP ---
 def main() -> None:
-    # Bootstrap: read secrets, create API clients, load system prompt.
-    config.setup()
+    # 1. Check for keys
+    missing_keys = config.setup()
+
+    if missing_keys:
+        # Use audio_engine directly to warn the user
+        error_msg = f"Configuration required. Please check your terminal to set up: {', '.join(missing_keys)}"
+        print(f"CRITICAL: {error_msg}")
+        speak("I need your help with some setup in the terminal before I can start.")
+
+        # Now it is safe to block because the user knows why
+        from secure_config import SecureConfig
+        SecureConfig().setup_wizard()
+
+        # Re-run setup after wizard
+        if config.setup():
+            print("Setup failed again. Exiting.")
+            return
 
     # Initialise thread-safe chat infrastructure.
     session = ChatSession(maxlen=MAX_HISTORY)
