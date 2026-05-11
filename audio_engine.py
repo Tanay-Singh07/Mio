@@ -100,13 +100,21 @@ async def _speak_async(text: str, target_voice: str) -> None:
 
 def speak(text: str) -> None:
     """Speak text aloud via Edge-TTS (sync wrapper)."""
-    print(f"Mio: {text}")
-    has_japanese = bool(re.search(r'[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]', text))
-    if has_japanese:
+
+    # 1. Detect explicit Japanese language tags from the LLM
+    if "[JA]" in text or "[/JA]" in text:
         target_voice = "ja-JP-NanamiNeural"
+        # 2. Strip the functional tags so they aren't spoken aloud
+        clean_text = text.replace("[JA]", "").replace("[/JA]", "").strip()
     else:
         target_voice = VOICE
-    _loop.run_until_complete(_speak_async(text, target_voice))
+        clean_text = text
+
+    # Print the cleaned text to the console
+    print(f"Mio: {clean_text}")
+
+    # Send the cleaned text to the TTS loop
+    _loop.run_until_complete(_speak_async(clean_text, target_voice))
 
 
 def _cleanup_temp_audio_file(file_path: Path) -> None:
