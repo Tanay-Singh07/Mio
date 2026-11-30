@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from openai import APIConnectionError, APITimeoutError, OpenAI
-
-from secure_config import get_secret
+from secure_config import SecureConfig
 
 log = logging.getLogger(__name__)
 
@@ -33,26 +31,19 @@ TOOL_SCHEMA = {
     },
 }
 
-# Initialize the NVIDIA NIM client using the OpenAI SDK format
-try:
-    _nvidia_key = get_secret("nvidia_api_key")
-    client = OpenAI(
-        base_url="https://integrate.api.nvidia.com/v1",
-        api_key=_nvidia_key,
-    )
-except Exception as e:
-    log.warning("Could not initialize NVIDIA client: %s", e)
-    _nvidia_key = None
-    client = None
-
-
 def run(question: str = "", **_kwargs: object) -> str:
     """Handle deeply complex queries via NVIDIA NIM."""
-    if not client or not _nvidia_key:
+    key = SecureConfig().get_secret("nvidia_api_key")
+    if not key:
         return "I can't access deep thinking right now because the NVIDIA API key is not configured yet."
 
     if not question:
         return "I need a question to think deeply about."
+
+    try:
+        from openai import APIConnectionError, APITimeoutError, OpenAI
+    except ImportError:
+        return "The optional NVIDIA plugin needs the openai Python package."
 
     log.info("Routing complex query to NVIDIA Llama-3.1-405B...")
 
@@ -63,6 +54,7 @@ def run(question: str = "", **_kwargs: object) -> str:
     )
 
     try:
+        client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=key, max_retries=0)
         response = client.chat.completions.create(
             model="meta/llama-3.1-405b-instruct",
             messages=[

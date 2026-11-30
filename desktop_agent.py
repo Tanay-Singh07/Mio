@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Callable, Final
 
 import pyautogui
 import pygetwindow as gw
 from groq import APITimeoutError, APIConnectionError, APIStatusError
+from config import MODEL_FAST
 
 from file_ops import (
     copy_path,
@@ -27,6 +29,7 @@ from file_ops import (
     move_path,
     open_file,
     rename_path,
+    resolve_location,
 )
 from system_controls import (
     brightness_down,
@@ -47,10 +50,6 @@ log = logging.getLogger("mio")
 # pyautogui safety settings
 pyautogui.PAUSE = 0.3
 pyautogui.FAILSAFE = True
-
-DESTRUCTIVE_ACTIONS: Final[frozenset[str]] = frozenset({
-    "delete", "shutdown", "restart", "close_window",
-})
 
 PARSE_PROMPT: Final[str] = (
     "You are a command parser for a desktop assistant. "
@@ -85,8 +84,8 @@ PARSE_PROMPT: Final[str] = (
     '- {"action": "snap", "target": "Chrome", "direction": "left"}\n'
     '- {"action": "list_windows"}\n\n'
     "TEXT & KEYBOARD:\n"
-    '- {"action": "type_text", "text": "Hello World"}\n'
-    '- {"action": "shortcut", "keys": "ctrl+s"}\n'
+    '- {"action": "type_text", "text": "Hello World", "target": "Notepad"}\n'
+    '- {"action": "shortcut", "keys": "ctrl+s", "target": "Notepad"}\n'
     '- {"action": "screenshot"}\n\n'
     "Default location is Desktop if not specified. Default step is 10."
 )
@@ -102,7 +101,9 @@ def parse_command(client: Any, command: str) -> dict[str, Any]:
                 {"role": "system", "content": PARSE_PROMPT},
                 {"role": "user", "content": command},
             ],
-            model="llama-3.1-8b-instant",
+            model=MODEL_FAST,
+            response_format={"type": "json_object"},
+            temperature=0,
         )
         content = response.choices[0].message.content
         if not content:
@@ -127,36 +128,19 @@ def parse_command(client: Any, command: str) -> dict[str, Any]:
         return {"action": "unknown"}
 
 
-def is_destructive(parsed: dict[str, Any]) -> bool:
-    """Check if the parsed command requires confirmation."""
-    return parsed.get("action", "") in DESTRUCTIVE_ACTIONS
-
-
-def confirmation_prompt(parsed: dict[str, Any]) -> str:
-    """Generate a confirmation prompt for destructive actions."""
-    action = parsed.get("action", "")
-    if action == "delete":
-        name = parsed.get("name", "that")
-        return f"Are you sure you want me to delete {name}? Say yes to confirm."
-    if action == "shutdown":
-        return "Are you sure you want me to shut down your computer? Say yes to confirm."
-    if action == "restart":
-        return "Are you sure you want me to restart your computer? Say yes to confirm."
-    if action == "close_window":
-        target = parsed.get("target", "that window")
-        return f"Should I close {target}? Say yes to confirm."
-    return "Are you sure about that? Say yes to confirm."
-
-
 # --- Window Management ---
 
-def _find_window(name: str):
-    """Find a window by partial title match. Returns the first match or None."""
-    name_lower = name.lower()
-    for window in gw.getAllWindows():
-        if window.title and name_lower in window.title.lower():
-            return window
-    return None
+def _find_window(name: str | gw.Win32Window):
+    """Resolve a unique title, preferring an exact match."""
+    if isinstance(name, gw.Win32Window):
+        return name
+    if not name.strip():
+        return None
+    title = name.casefold()
+    windows = [window for window in gw.getAllWindows() if title in window.title.casefold()]
+    exact = [window for window in windows if window.title.casefold() == title]
+    candidates = exact or windows
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def minimize_window(target: str) -> str:
@@ -231,16 +215,20 @@ def list_windows() -> str:
 
 # --- Keyboard & Mouse ---
 
-def type_text(text: str) -> str:
+def type_text(text: str, window: gw.Win32Window | None = None) -> str:
     """Type text into the currently active window (supports Unicode via clipboard)."""
     import subprocess
 
     time.sleep(0.5)
     # Use clipboard + Ctrl+V for reliable Unicode support
     subprocess.run(
-        ["powershell", "-Command", "Set-Clipboard", "-Value", text],
-        capture_output=True, timeout=5,
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+         "Set-Clipboard -Value $env:MIO_CLIPBOARD_TEXT"],
+        env={**os.environ, "MIO_CLIPBOARD_TEXT": text},
+        capture_output=True, timeout=5, check=True,
     )
+    if window is not None and gw.getActiveWindow() != window:
+        return "The approved window lost focus."
     pyautogui.hotkey("ctrl", "v")
     return "Typed that out for you!"
 
@@ -306,7 +294,7 @@ ACTION_MAP: Final[dict[str, Any]] = {
     "snap": lambda p: snap_window(p["target"], p["direction"]),
     "list_windows": lambda _: list_windows(),
     # Text & keyboard
-    "type_text": lambda p: type_text(p["text"]),
+    "type_text": lambda p: type_text(p["text"], p.get("window")),
     "shortcut": lambda p: press_shortcut(p["keys"]),
     "screenshot": lambda _: take_screenshot(),
 }
@@ -328,33 +316,55 @@ def execute(parsed: dict[str, Any]) -> str:
         return "Something went wrong with that command."
 
 
-def handle(client: Any, command: str, intent: str) -> dict[str, Any]:
-    """Main entry point — parse and execute a desktop command.
+def prepare_action(
+    parsed: dict[str, Any],
+) -> tuple[str, str, Callable[[], str]] | None:
+    """Bind the action and its target before an approval is requested."""
+    if not isinstance(parsed, dict):
+        return None
+    action = parsed.get("action")
+    if not isinstance(action, str) or action not in ACTION_MAP:
+        return None
 
-    Returns a dict with:
-      response          — text for Mio to speak
-      needs_confirmation — True if the user must confirm first
-      parsed            — the structured command (for deferred execution)
-    """
-    parsed = parse_command(client, command)
-    log.info("Parsed [%s]: %s", intent, parsed)
+    args = dict(parsed)
+    label = action.replace("_", " ").capitalize()
+    location_keys = ("from", "to") if action in {"move", "copy"} else ("location",)
+    if action in {"create_folder", "create_file", "delete", "rename", "move", "copy", "list_dir", "open_file"}:
+        for key in location_keys:
+            value = args.get(key, "Desktop")
+            if not isinstance(value, str):
+                return None
+            args[key] = str(resolve_location(value).resolve())
 
-    if parsed.get("action") == "unknown":
-        return {
-            "response": "I'm not sure what you want me to do. Can you try again?",
-            "needs_confirmation": False,
-            "parsed": parsed,
-        }
+    keyboard = action in {"type_text", "shortcut"}
+    window_action = keyboard or action in {"minimize", "maximize", "close_window", "focus", "snap"}
+    if window_action:
+        target = args.get("target", "")
+        if not isinstance(target, str):
+            return None
+        window = _find_window(target) if target else (gw.getActiveWindow() if keyboard else None)
+        if window is None or not window.title:
+            return None
+        title = window.title
+        args["target"] = title
 
-    if is_destructive(parsed):
-        return {
-            "response": confirmation_prompt(parsed),
-            "needs_confirmation": True,
-            "parsed": parsed,
-        }
+        def run_window_action() -> str:
+            try:
+                if window.title != title:
+                    return "The approved window changed."
+                if keyboard and gw.getActiveWindow() != window:
+                    window.activate()
+                if keyboard and gw.getActiveWindow() != window:
+                    return "I couldn't focus the approved window."
+            except (OSError, gw.PyGetWindowException):
+                return "The approved window is unavailable."
+            if keyboard:
+                return execute({**args, "window": window})
+            return execute({**args, "target": window})
 
-    return {
-        "response": execute(parsed),
-        "needs_confirmation": False,
-        "parsed": parsed,
-    }
+        runner = run_window_action
+    else:
+        runner = lambda: execute(args)
+
+    target = "\n".join(f"{key.replace('_', ' ').capitalize()}: {value}" for key, value in args.items() if key != "action")
+    return label, target or "This Windows PC", runner

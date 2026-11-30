@@ -7,6 +7,8 @@ LLM extraction call that was needed under trigger matching.
 
 from __future__ import annotations
 
+from config import MODEL_STRONG
+
 import logging
 from pathlib import Path
 
@@ -126,7 +128,7 @@ def run(filename: str = "", location: str = "desktop", **_kwargs: object) -> str
 
     try:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=MODEL_STRONG,
             messages=[
                 {
                     "role": "system",

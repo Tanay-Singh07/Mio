@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pyautogui
 from groq import Groq, APITimeoutError, APIConnectionError, APIStatusError
+from config import VISION_MODEL
 from secure_config import SecureConfig
 
 log = logging.getLogger(__name__)
@@ -40,8 +41,6 @@ TOOL_SCHEMA = {
         "required": [],
     },
 }
-
-VISION_MODEL = "llama-3.2-11b-vision-preview"
 
 try:
     _api_key = SecureConfig().get_secret("groq_api_key")

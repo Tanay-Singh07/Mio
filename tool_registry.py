@@ -43,6 +43,10 @@ Decorator::
 
 from __future__ import annotations
 
+import json
+
+from permissions import ActionPermissions, run_tool_action
+
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -174,7 +178,9 @@ class ToolRegistry:
 
     # -- execution ----------------------------------------------------------
 
-    def execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
+    def execute_tool(
+        self, name: str, arguments: dict[str, Any], permissions: ActionPermissions | None = None,
+    ) -> str:
         """Call the handler for *name* with *arguments*.
 
         Returns
@@ -188,6 +194,14 @@ class ToolRegistry:
             log.error("Tool not found: %s", name)
             return f"Error: unknown tool '{name}'."
 
+        return run_tool_action(
+            name, json.dumps(arguments, ensure_ascii=False),
+            lambda: self._invoke(tool, arguments), permissions or ActionPermissions(),
+            requires_confirmation=tool.requires_confirmation,
+        )
+
+    def _invoke(self, tool: RegisteredTool, arguments: dict[str, Any]) -> str:
+        name = tool.name
         try:
             result = tool.handler(**arguments)
             if not isinstance(result, str):

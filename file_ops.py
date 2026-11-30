@@ -28,7 +28,7 @@ def resolve_location(location: str) -> Path:
     if key in KNOWN_LOCATIONS:
         return KNOWN_LOCATIONS[key]
     path = Path(location)
-    if path.is_absolute() and path.exists():
+    if path.is_absolute():
         return path
     return KNOWN_LOCATIONS["desktop"]
 

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import config
+from permissions import ActionDenied, ActionPermissions
 import memory
 from memory import ContextManager
 from config import MAX_HISTORY, MODEL_STRONG
@@ -48,9 +49,11 @@ class ChatSession:
     detect whether the context changed between "enqueue" and "execute".
     """
 
-    def __init__(self, maxlen: int = MAX_HISTORY) -> None:
+    def __init__(self, maxlen: int = MAX_HISTORY, *, thread_id: int | None = None) -> None:
         self._history: deque[dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+        self.turn_lock = threading.Lock()
+        self.thread_id = thread_id
         self._generation: int = 0
 
     # -- bootstrap ----------------------------------------------------------
@@ -61,8 +64,9 @@ class ChatSession:
         Returns the number of messages restored.
         """
         cap = limit if limit is not None else self._history.maxlen or MAX_HISTORY
-        saved = memory.get_recent_history(cap)
+        saved = memory.get_recent_history(cap, thread_id=self.thread_id)
         with self._lock:
+            self._history.clear()
             self._history.extend(saved)
             self._generation += 1
         count = len(saved)
@@ -82,7 +86,7 @@ class ChatSession:
             self._history.append({"role": "user", "content": content})
             self._generation += 1
             gen = self._generation
-        memory.save_message("user", content)
+        memory.save_message("user", content, thread_id=self.thread_id)
         return gen
 
     def add_assistant(self, content: str) -> None:
@@ -90,7 +94,7 @@ class ChatSession:
         with self._lock:
             self._history.append({"role": "assistant", "content": content})
             self._generation += 1
-        memory.save_message("assistant", content)
+        memory.save_message("assistant", content, thread_id=self.thread_id)
 
     def add_raw(self, message: dict[str, Any]) -> None:
         """Append an arbitrary message dict to the history *without* persisting.
@@ -119,7 +123,7 @@ class ChatSession:
         it is always consistent.
         """
         base_prompt = config.get_system_prompt()
-        dynamic_ctx = ContextManager.build_context_message()
+        dynamic_ctx = ContextManager.build_context_message() if self.thread_id is None else ""
 
         if dynamic_ctx:
             system_content = f"{base_prompt}\n\n---\n\n{dynamic_ctx}"
@@ -143,6 +147,7 @@ class _ChatRequest:
     expected_gen: int
     callback: Callable[[str], None]
     session: ChatSession
+    permissions: ActionPermissions
     skip_staleness: bool = False
     done: threading.Event = field(default_factory=threading.Event)
     result: str = ""
@@ -172,8 +177,9 @@ class SendQueue:
         command: str,
         *,
         callback: Callable[[str], None] | None = None,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         skip_staleness: bool = False,
+        permissions: ActionPermissions | None = None,
     ) -> str:
         """Enqueue a user message, wait for the LLM reply, and return it.
 
@@ -207,15 +213,18 @@ class SendQueue:
             expected_gen=gen,
             callback=callback or _noop,
             session=session,
+            permissions=permissions or ActionPermissions(),
             skip_staleness=skip_staleness,
         )
         self._q.put(req)
         req.done.wait(timeout=timeout)
         return req.result
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, wait: bool = True) -> None:
         """Signal the worker to exit (best-effort)."""
         self._q.put(None)
+        if wait and threading.current_thread() is not self._worker:
+            self._worker.join(timeout=3)
 
     # -- worker -------------------------------------------------------------
 
@@ -224,6 +233,7 @@ class SendQueue:
         while True:
             req = self._q.get()
             if req is None:
+                memory.close_connection()
                 break
             try:
                 self._handle(req)
@@ -245,14 +255,17 @@ class SendQueue:
         # ----- Multi-turn tool-calling loop --------------------------------
         tools = tool_registry.get_all_schemas() or None
 
+        messages = req.session.build_messages()
         for round_num in range(_MAX_TOOL_ROUNDS):
-            messages = req.session.build_messages()
             response_message = _call_groq_chat(messages, tools=tools)
+            if response_message is None or req.permissions.cancelled():
+                return
 
             # -- Normal text reply (no tool calls) --------------------------
             if not getattr(response_message, "tool_calls", None):
                 reply = response_message.content or ""
-                req.session.add_assistant(reply)
+                if reply:
+                    req.session.add_assistant(reply)
                 req.result = reply
                 try:
                     req.callback(reply)
@@ -283,7 +296,7 @@ class SendQueue:
                     for tc in response_message.tool_calls
                 ],
             }
-            req.session.add_raw(assistant_msg)
+            messages.append(assistant_msg)
 
             # 2. Execute each tool and append results.
             for tc in response_message.tool_calls:
@@ -294,15 +307,22 @@ class SendQueue:
                     log.error("Failed to parse arguments for %s: %s", fn_name, exc)
                     arguments = {}
 
-                log.info("Executing tool: %s(%s)", fn_name, arguments)
-                result = tool_registry.execute_tool(fn_name, arguments)
+                if not isinstance(arguments, dict):
+                    arguments = {}
+                try:
+                    result = tool_registry.execute_tool(fn_name, arguments, req.permissions)
+                except ActionDenied as exc:
+                    req.result = str(exc)
+                    req.session.add_assistant(req.result)
+                    req.callback(req.result)
+                    return
 
                 tool_result_msg: dict[str, Any] = {
                     "role": "tool",
                     "tool_call_id": tc.id,
                     "content": result,
                 }
-                req.session.add_raw(tool_result_msg)
+                messages.append(tool_result_msg)
 
             # Loop back: the next iteration will build_messages() with the
             # tool results included, and the LLM can either respond with
@@ -313,10 +333,10 @@ class SendQueue:
             "Tool-call loop hit %d rounds; forcing text response.",
             _MAX_TOOL_ROUNDS,
         )
-        messages = req.session.build_messages()
         final_msg = _call_groq_chat(messages, tools=None)
-        reply = final_msg.content or ""
-        req.session.add_assistant(reply)
+        reply = (final_msg.content or "") if final_msg and not req.permissions.cancelled() else ""
+        if reply:
+            req.session.add_assistant(reply)
         req.result = reply
         try:
             req.callback(reply)

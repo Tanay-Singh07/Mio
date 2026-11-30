@@ -7,6 +7,8 @@ user's default mail client with a pre-filled draft.
 
 from __future__ import annotations
 
+from config import MODEL_STRONG
+
 import json
 import logging
 import urllib.parse
@@ -68,7 +70,7 @@ def run(request: str = "", **_kwargs: object) -> str:
 
     try:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=MODEL_STRONG,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": request},

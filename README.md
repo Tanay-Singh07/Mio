@@ -6,8 +6,8 @@
 ![Windows](https://img.shields.io/badge/platform-Windows-green.svg)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey.svg)
 
-<!-- ![Mio Demo](docs/demo.gif) -->
-<!-- Replace with a GIF of Mio in action: wake word → response → desktop action -->
+<!-- ![Mio Demo](https://github.com/Escanor925/Mio/assets/your-id/demo.gif) -->
+<!-- Uncomment + replace with actual GIF path when ready -->
 
 ---
 
@@ -18,7 +18,7 @@
 - **Desktop automation** — File ops, window management, volume/brightness, screenshots, keyboard shortcuts
 - **AI intent routing** — Groq-powered intent classification with fast-path shortcuts for common commands
 - **Tool calling** — Native LLM function calling via a central tool registry
-- **Plugin system** — Drop a `.py` file in `plugins/` and it's live on next startup
+- **Plugin system** — Plugins are discovered at startup and use the shared action permissions
 - **Persistent memory** — SQLite-backed conversation history, preferences, reminders, and rolling summaries
 - **WebSocket server** — Real-time API for external clients (extensions, dashboards, scripts)
 - **Background monitor** — Proactive battery alerts, break reminders, and due reminders
@@ -30,7 +30,7 @@
 
 | Component | Technology |
 |-----------|------------|
-| LLM + STT | Groq API (Llama 3.3 70B, Whisper Large V3 Turbo) |
+| LLM + STT | Groq API (GPT-OSS 20B and 120B, Whisper Large V3 Turbo) |
 | TTS | Edge-TTS (Microsoft Neural voices) |
 | Speech Recognition | `speech_recognition` + PyAudio |
 | Audio Playback | `pygame` mixer |
@@ -69,7 +69,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-> **Note:** `PyAudio` requires the PortAudio C library. On Windows, the wheel on PyPI usually works out of the box. On Linux, install `portaudio19-dev` first.
+**Note:** `PyAudio` requires the PortAudio C library. On Windows, the wheel on PyPI usually works out of the box. On Linux, install `portaudio19-dev` first.
 
 ### 4. Run the setup wizard
 
@@ -93,13 +93,30 @@ Say **"Hello"** to wake her up, then speak naturally.
 
 ---
 
+## Windows Dashboard
+
+Run these PowerShell commands from the Mio project folder with Windows Python 3.12 and Tcl/Tk installed.
+
+```powershell
+py -3.12 -m venv env
+.\env\Scripts\python.exe -m pip install -r requirements.txt
+.\env\Scripts\python.exe secure_config.py --setup
+.\env\Scripts\python.exe main.py --dashboard
+```
+
+**New Chat** starts a separate conversation. The sidebar shows saved chats and **Previous Mio History** contains the messages from the original voice assistant. Type and press **Send**, or click **Mic** once, speak, and pause. Voice turns show what Mio heard and play the reply aloud.
+
+Direct Wi-Fi, Bluetooth, volume, YouTube, song and web search commands are preapproved locally. Try “Wi-Fi chalu karo,” “volume up,” “open YouTube,” or “play Skyfall.” When a different PC action needs approval, Mio shows the action and target. Choose **Allow once** or **Cancel**. In wake-word mode, Mio asks for an explicit voice confirmation.
+
+Groq provides conversational replies and speech recognition. Edge TTS provides the spoken reply. Saved history and direct text commands for Wi-Fi, Bluetooth, and volume can be used offline. Windows may request elevation for a single Wi-Fi change. If a YouTube video opens paused, click **Play** in the browser.
+
 ## Usage Guide
 
 ### Voice Commands
 
 | What you say | What Mio does |
 |--------------|---------------|
-| "Hello" | Wakes Mio up |
+| "Hello" | Wakes Mio up (default wake word) |
 | "What time is it?" | Reports current time |
 | "Open Notepad" | Launches the app |
 | "Search for Rust tutorials" | Opens Google search |
@@ -109,6 +126,31 @@ Say **"Hello"** to wake her up, then speak naturally.
 | "Take a screenshot" | Saves to Desktop |
 | "Set a reminder for 3pm: meeting" | Stores a reminder |
 | "What's the weather?" | Plugin: weather fetch |
+
+### Configurable Wake Word
+
+Mio's wake word is fully configurable and persists across restarts.
+
+**Default:** `"hello"`
+
+**Change via voice command:**
+```
+"Wake word is hey Mio"
+"Activation phrase to hey there"
+```
+
+**Query the current wake word:**
+```
+"What's my wake word?"
+"What is the wake word?"
+```
+
+**Validation rules:**
+- 2–4 words (avoids false positives from short/common phrases)
+- Alphabetic characters only (no numbers or special characters)
+- On invalid input, Mio speaks a friendly error and keeps the current wake word
+
+**Persistence:** Stored in SQLite via `memory.set_preference("wake_word", ...)`. Survives restarts automatically.
 
 ### Multilingual Speech
 
@@ -131,6 +173,8 @@ python secure_config.py --delete groq_api_key
 ```
 
 ### WebSocket API
+
+Use the dashboard or wake-word mode for PC actions. The WebSocket accepts conversational requests.
 
 Connect to `ws://localhost:8765` and send JSON messages:
 
@@ -269,7 +313,7 @@ This eliminates the Romaji/English ambiguity that made Japanese speech unintelli
 
 ## Roadmap
 
-- [ ] Configurable wake word (not just "Hello")
+- [x] ~~Configurable wake word (not just "Hello")~~ ✅ Done
 - [ ] Local fallback mode (offline TTS/STT for when API keys aren't available)
 - [ ] Conversation export (`/export chat` → JSON)
 - [ ] Multi-user support

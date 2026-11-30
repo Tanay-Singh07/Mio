@@ -106,6 +106,7 @@ def test_groq_connection():
     """Test Groq API connection."""
     print("\nTesting Groq API...")
     from groq import Groq
+    from config import MODEL_FAST
     from secure_config import SecureConfig
 
     GROQ_API_KEY = SecureConfig().get_secret("groq_api_key")
@@ -119,7 +120,7 @@ def test_groq_connection():
             messages=[
                 {"role": "user", "content": "Say 'Hello' in one word"}
             ],
-            model="llama-3.1-8b-instant",
+            model=MODEL_FAST,
         )
         response = completion.choices[0].message.content
         print(f"✓ Groq API working - Response: {response[:50]}...")

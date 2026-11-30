@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from config import MODEL_STRONG
+
 import logging
 
 from groq import Groq, APITimeoutError, APIConnectionError, APIStatusError
@@ -82,7 +84,7 @@ def run(word: str = "", **_kwargs: object) -> str:
 
     try:
         response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=MODEL_STRONG,
             messages=[
                 {"role": "system", "content": SENSEI_SYSTEM_PROMPT},
                 {"role": "user", "content": word},

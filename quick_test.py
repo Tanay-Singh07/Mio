@@ -31,6 +31,7 @@ except ImportError as e:
     print(f"   ✗ requests: {e}")
 
 try:
+    from config import MODEL_FAST
     from groq import Groq
     print("   ✓ groq")
 except ImportError as e:
@@ -61,7 +62,7 @@ try:
     client = Groq(api_key=GROQ_API_KEY)
     completion = client.chat.completions.create(
         messages=[{"role": "user", "content": "Say hello in 3 words"}],
-        model="llama-3.1-8b-instant",
+        model=MODEL_FAST,
     )
     response = completion.choices[0].message.content
     print(f"   ✓ Groq API working!")

@@ -46,6 +46,14 @@ def _get_connection() -> sqlite3.Connection:
     return _local.conn
 
 
+def close_connection() -> None:
+    """Release the calling thread's SQLite handle."""
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        conn.close()
+        del _local.conn
+
+
 def _ensure_tables(conn: sqlite3.Connection) -> None:
     """Create tables if they don't exist."""
     conn.executescript("""
@@ -86,25 +94,84 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
     """)
     conn.commit()
 
+    # Older installations have a single history. NULL keeps those rows in
+    # the original conversation without copying their contents or changing IDs.
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_threads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(conversation_history)")}
+        if "thread_id" not in columns:
+            conn.execute("ALTER TABLE conversation_history ADD COLUMN thread_id INTEGER REFERENCES chat_threads(id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS history_by_thread ON conversation_history(thread_id, id)")
+
 
 # --- Conversation History ---
 
-def save_message(role: str, content: str) -> None:
+def create_thread(title: str) -> int:
+    """Create a dashboard conversation and return its stable ID."""
+    conn = _get_connection()
+    with conn:
+        result = conn.execute(
+            "INSERT INTO chat_threads (title, updated_at) VALUES (?, ?)",
+            (title, datetime.now().isoformat()),
+        )
+    return result.lastrowid
+
+
+def list_threads() -> list[dict[str, Any]]:
+    """List conversations newest first, including the original history if present."""
+    conn = _get_connection()
+    rows = conn.execute("""
+        SELECT id, title, updated_at FROM chat_threads
+        UNION ALL
+        SELECT NULL, 'Previous Mio History', MAX(created_at)
+          FROM conversation_history WHERE thread_id IS NULL HAVING COUNT(*) > 0
+        ORDER BY updated_at DESC, id DESC
+    """)
+    return [dict(row) for row in rows]
+
+
+def page_history(
+    thread_id: int | None, *, before: int | None = None, limit: int = 50,
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Fetch a chronological page and a cursor for the next older page."""
+    conn = _get_connection()
+    cursor_filter = " AND id < ?" if before is not None else ""
+    params = (thread_id, before, limit + 1) if before is not None else (thread_id, limit + 1)
+    rows = conn.execute(
+        "SELECT id, role, content, created_at FROM conversation_history "
+        f"WHERE thread_id IS ?{cursor_filter} ORDER BY id DESC LIMIT ?",
+        params,
+    ).fetchall()
+    page = [dict(row) for row in reversed(rows[:limit])]
+    return page, page[0]["id"] if len(rows) > limit else None
+
+
+def save_message(role: str, content: str, *, thread_id: int | None = None) -> None:
     """Persist a conversation message."""
     conn = _get_connection()
-    conn.execute(
-        "INSERT INTO conversation_history (role, content, created_at) VALUES (?, ?, ?)",
-        (role, content, datetime.now().isoformat()),
-    )
-    conn.commit()
+    created_at = datetime.now().isoformat()
+    with conn:
+        conn.execute(
+            "INSERT INTO conversation_history (role, content, created_at, thread_id) VALUES (?, ?, ?, ?)",
+            (role, content, created_at, thread_id),
+        )
+        if thread_id is not None:
+            conn.execute("UPDATE chat_threads SET updated_at = ? WHERE id = ?", (created_at, thread_id))
 
 
-def get_recent_history(limit: int = 20) -> list[dict[str, str]]:
+def get_recent_history(limit: int = 20, *, thread_id: int | None = None) -> list[dict[str, str]]:
     """Load the most recent conversation messages."""
     conn = _get_connection()
     rows = conn.execute(
-        "SELECT role, content FROM conversation_history ORDER BY id DESC LIMIT ?",
-        (limit,),
+        "SELECT role, content FROM conversation_history WHERE thread_id IS ? ORDER BY id DESC LIMIT ?",
+        (thread_id, limit),
     ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
@@ -112,7 +179,7 @@ def get_recent_history(limit: int = 20) -> list[dict[str, str]]:
 def get_history_count() -> int:
     """Return total number of stored messages."""
     conn = _get_connection()
-    row = conn.execute("SELECT COUNT(*) AS c FROM conversation_history").fetchone()
+    row = conn.execute("SELECT COUNT(*) AS c FROM conversation_history WHERE thread_id IS NULL").fetchone()
     return row["c"]
 
 
@@ -300,7 +367,7 @@ def get_unsummarized_messages(limit: int = 20) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT id, role, content, created_at "
             "FROM conversation_history "
-            "WHERE id > ? "
+            "WHERE thread_id IS NULL AND id > ? "
             "ORDER BY id ASC LIMIT ?",
             (high_water, limit),
         ).fetchall()
@@ -308,6 +375,7 @@ def get_unsummarized_messages(limit: int = 20) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT id, role, content, created_at "
             "FROM conversation_history "
+            "WHERE thread_id IS NULL "
             "ORDER BY id ASC LIMIT ?",
             (limit,),
         ).fetchall()

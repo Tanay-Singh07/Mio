@@ -67,16 +67,14 @@ import logging
 import threading
 from typing import Any, Final
 
+import memory
 from chat import ChatSession, SendQueue
+from intent_router import process_command
 
 log = logging.getLogger("mio")
 
 DEFAULT_HOST: Final[str] = "localhost"
 DEFAULT_PORT: Final[int] = 8765
-
-# How long to wait for the LLM to reply before timing out the WebSocket
-# request.  Matches the SendQueue default but can be tuned independently.
-_LLM_TIMEOUT: Final[float] = 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +226,8 @@ class WebSocketHub:
         Bridges async → sync by running the blocking
         :meth:`SendQueue.send` in the loop's default thread executor.
         """
-        content = payload.get("content", "").strip()
+        value = payload.get("content")
+        content = value.strip() if isinstance(value, str) else ""
         if not content:
             return _error("Missing required field: 'content'")
 
@@ -253,21 +252,11 @@ class WebSocketHub:
         }
 
     def _sync_send(self, content: str) -> str:
-        """Synchronous wrapper called from the thread executor.
-
-        No callback is passed — the reply text comes back via the return
-        value, not through ``speak()``.  This is intentional: WebSocket
-        clients consume text, not audio.
-
-        ``skip_staleness=True`` ensures a concurrent voice command does
-        not cause the worker to silently discard this request.
-        """
-        return self._send_queue.send(
-            self._session,
-            content,
-            timeout=_LLM_TIMEOUT,
-            skip_staleness=True,
-        )
+        """Route external chat without a local approval channel."""
+        try:
+            return process_command(content, self._session, self._send_queue)
+        finally:
+            memory.close_connection()
 
 
 # ---------------------------------------------------------------------------

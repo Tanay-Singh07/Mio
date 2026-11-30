@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from contextlib import nullcontext
 import logging
-import os
 import re
 import tempfile
-import time
 from concurrent.futures import (
     CancelledError,
     ThreadPoolExecutor,
@@ -32,7 +32,6 @@ from config import (
     STT_MODEL,
     STT_REQUEST_TIMEOUT_SECONDS,
     VOICE,
-    WAKE_WORD,
 )
 
 log = logging.getLogger("mio")
@@ -63,38 +62,27 @@ _stt_executor = ThreadPoolExecutor(
 recognizer.energy_threshold = 300
 recognizer.dynamic_energy_threshold = True
 
-# Persistent event loop for async TTS (avoids creating/destroying loops).
-_loop = asyncio.new_event_loop()
-
-# Initialize pygame mixer - match Edge-TTS output: 24 kHz mono 16-bit.
-# This avoids cracking from sample-rate mismatch.
-pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=2048)
+_playback_lock = threading.Lock()
 
 
 async def _speak_async(text: str, target_voice: str) -> None:
-    """Generate and play audio with non-blocking sleep and deterministic cleanup."""
-    temp_file = f"temp_voice_{int(time.time() * 1000)}.mp3"
-    try:
+    """Generate and play a reply using a temporary audio file."""
+    if not pygame.mixer.get_init():
+        pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=2048)
+    with tempfile.TemporaryDirectory(prefix="mio-tts-") as directory:
+        temp_file = str(Path(directory) / "reply.mp3")
         communicate = edge_tts.Communicate(text, target_voice, rate="+5%", pitch="+2Hz")
-        await communicate.save(temp_file)
+        await asyncio.wait_for(communicate.save(temp_file), timeout=20)
         pygame.mixer.music.load(temp_file)
-        pygame.mixer.music.play()
-        while pygame.mixer.music.get_busy():
-            await asyncio.sleep(0.1)  # Non-blocking async sleep
-        pygame.mixer.music.unload()
-    except Exception as e:
-        log.error("Audio playback error: %s", e)
-    finally:
-        for i in range(10): # Robust cleanup for Windows file locks
-            try:
-                if os.path.exists(temp_file):
-                    os.remove(temp_file)
-                break
-            except PermissionError:
-                time.sleep(0.1)
+        try:
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                await asyncio.sleep(0.1)
+        finally:
+            pygame.mixer.music.unload()
 
 
-def speak(text: str) -> None:
+def speak(text: str) -> bool:
     """Deterministic tag-based language routing."""
     if "[JA]" in text or "[/JA]" in text:
         target_voice = "ja-JP-NanamiNeural"
@@ -103,10 +91,21 @@ def speak(text: str) -> None:
         target_voice = VOICE
         clean_text = text
 
-    print(f"Mio: {clean_text}")
+    try:
+        print(f"Mio: {clean_text}")
+    except UnicodeEncodeError:
+        # Some Windows terminals use a legacy code page. The speech service
+        # and transcript still receive the complete Unicode reply.
+        escaped = clean_text.encode("ascii", errors="backslashreplace").decode("ascii")
+        print(f"Mio: {escaped}")
 
-    # Send the cleaned text to the TTS loop
-    _loop.run_until_complete(_speak_async(clean_text, target_voice))
+    try:
+        with _playback_lock:
+            asyncio.run(_speak_async(clean_text, target_voice))
+        return True
+    except Exception as exc:
+        log.error("Audio playback error: %s", exc)
+        return False
 
 
 def _cleanup_temp_audio_file(file_path: Path) -> None:
@@ -121,16 +120,19 @@ def _cleanup_temp_audio_file(file_path: Path) -> None:
 
 def _store_audio_for_transcription(audio: sr.AudioData) -> Path | None:
     """Persist microphone audio to WAV so the STT worker can process it safely."""
-    temp_path = Path(tempfile.gettempdir()) / f"mio_stt_{int(time.time() * 1000)}.wav"
+    temp_path = None
     try:
-        temp_path.write_bytes(audio.get_wav_data())
+        with tempfile.NamedTemporaryFile(prefix="mio-stt-", suffix=".wav", delete=False) as stream:
+            temp_path = Path(stream.name)
+            stream.write(audio.get_wav_data())
         return temp_path
     except PermissionError as exc:
         log.error("Permission denied writing temp audio file (%s): %s", temp_path, exc)
-        return None
     except OSError as exc:
         log.error("OS error writing temp audio file (%s): %s", temp_path, exc)
-        return None
+    if temp_path is not None:
+        _cleanup_temp_audio_file(temp_path)
+    return None
 
 
 def transcribe_audio_groq(file_path: Path) -> str:
@@ -212,27 +214,16 @@ def transcribe_audio_non_blocking(audio: sr.AudioData, context: str) -> str:
         return ""
 
 
-def get_voice_confirmation() -> bool:
+def get_voice_confirmation(source: sr.AudioSource | None = None) -> bool:
     """Listen for a yes/no voice confirmation after a destructive command."""
     try:
-        with sr.Microphone() as source:
-            audio = recognizer.listen(source, timeout=5, phrase_time_limit=3)
+        with (sr.Microphone() if source is None else nullcontext(source)) as microphone:
+            audio = recognizer.listen(microphone, timeout=8, phrase_time_limit=3)
             text = transcribe_audio_non_blocking(audio, "confirmation").lower()
             if not text:
                 return False
             log.info("Confirmation response: %s", text)
-            return any(
-                w in text
-                for w in (
-                    "yes",
-                    "yeah",
-                    "yep",
-                    "sure",
-                    "do it",
-                    "go ahead",
-                    "confirm",
-                )
-            )
+            return text.strip(" .!?").strip() in {"yes", "yeah", "yep", "go ahead", "confirm", "haan", "han"}
     except sr.WaitTimeoutError:
         return False
     except OSError as e:
@@ -247,7 +238,7 @@ def listen_for_wake_word(source: sr.AudioSource) -> bool:
         word = transcribe_audio_non_blocking(audio, "wake-word").lower()
         if not word:
             return False
-        return WAKE_WORD in word
+        return config.WAKE_WORD in word
     except sr.WaitTimeoutError:
         return False
     except OSError as e:
